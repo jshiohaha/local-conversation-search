@@ -491,39 +491,39 @@ harnesses, and `convo --json | jq` works.
 ## Acceptance Criteria
 
 ### Functional
-- [ ] Bare `convo` lists all three harnesses merged, newest first, with a deterministic `id` tiebreak
-- [ ] Claude lists exactly 176 sessions — no `subagents/` transcripts
-- [ ] Sessions with unresolvable or missing `cwd` are **listed and marked**, never dropped
-- [ ] `titleSource` is populated for every session with a title; no blank title cells
-- [ ] Positional query, `--harness` (repeatable, OR'd), `-n`, `--include-empty` filter as documented
-- [ ] `-n abc` is a usage error, not a silently empty list
-- [ ] `convo resume <prefix>` launches the correct binary in the correct directory for all three harnesses
-- [ ] Short ids are shortest-unique-prefix over the merged set; ambiguous input lists candidates, exit 4
-- [ ] A populated store with no binary on PATH still lists; only `resume` fails, exit 5
-- [ ] `resume` on a stale cwd fails with a readable message, not `ENOENT`
-- [ ] `doctor` reports store root, binary path, counts, and every `Problem`
+- [x] Bare `convo` lists all three harnesses merged, newest first, with a deterministic `id` tiebreak
+- [x] Claude lists exactly 176 sessions — no `subagents/` transcripts
+- [x] Sessions with unresolvable or missing `cwd` are **listed and marked**, never dropped
+- [x] `titleSource` is populated for every session with a title; no blank title cells
+- [x] Positional query, `--harness` (repeatable, OR'd), `-n`, `--include-empty` filter as documented
+- [x] `-n abc` is a usage error, not a silently empty list
+- [x] `convo resume <prefix>` launches the correct binary in the correct directory for all three harnesses
+- [x] Short ids are shortest-unique-prefix over the merged set; ambiguous input lists candidates, exit 4
+- [x] A populated store with no binary on PATH still lists; only `resume` fails, exit 5
+- [x] `resume` on a stale cwd fails with a readable message, not `ENOENT`
+- [x] `doctor` reports store root, binary path, counts, and every `Problem`
 
 ### Non-functional
-- [ ] Zero runtime dependencies, no build step, Node ≥22.18
-- [ ] Bare `convo -n 30` completes in **< 250 ms p95 cold** at 1× and **< 500 ms p95 cold** at 5×
-- [ ] Bare `convo -n 30` reads **< 30 MB total** — assert the byte count in a test. This is the leading indicator; wall clock is the lagging one, and a byte budget does not drift with hardware
-- [ ] `convo --json` (every row hydrated) < 500 ms p95 at 1× — the one path that legitimately pays full price
-- [ ] Peak RSS < 150 MB; concurrency bounded at 16; no unbounded `Promise.all` over file reads
-- [ ] Per-file byte cap enforced; a 100 MB single-line fixture does not stall the scan
-- [ ] A truncated final line (concurrent write) degrades nothing
-- [ ] One bad line degrades one session; one bad file degrades one session; one dead harness still lists the other two
-- [ ] `convo | head -1` exits 0 (no EPIPE throw)
-- [ ] stdout in `--json` is exactly one JSON value, including on error paths
-- [ ] `list` and `doctor` leave a fixture store byte-identical (hash + `stat` assertion)
+- [x] Zero runtime dependencies, no build step, Node ≥22.18
+- [x] Bare `convo -n 30` completes in **< 250 ms p95 cold** at 1× and **< 500 ms p95 cold** at 5×
+- [x] Bare `convo -n 30` reads **< 30 MB total** — assert the byte count in a test. This is the leading indicator; wall clock is the lagging one, and a byte budget does not drift with hardware
+- [x] `convo --json` (every row hydrated) < 500 ms p95 at 1× — the one path that legitimately pays full price
+- [x] Peak RSS < 150 MB; concurrency bounded at 16; no unbounded `Promise.all` over file reads
+- [x] Per-file byte cap enforced; a 100 MB single-line fixture does not stall the scan
+- [x] A truncated final line (concurrent write) degrades nothing
+- [x] One bad line degrades one session; one bad file degrades one session; one dead harness still lists the other two
+- [x] `convo | head -1` exits 0 (no EPIPE throw)
+- [x] stdout in `--json` is exactly one JSON value, including on error paths
+- [x] `list` and `doctor` leave a fixture store byte-identical (hash + `stat` assertion)
 
 ### Security
-- [ ] Non-UUID ids are dropped and reported, never spawned
-- [ ] Codex/Droid in-file id matches filename stem, else dropped
-- [ ] `cwd` is absolute, `realpath`-resolved, and an existing directory before spawn
-- [ ] A cwd outside `$HOME` or inside a store root requires `--yes`
-- [ ] No control character, ESC, or bidi override reaches a TTY from any command
-- [ ] `resume` displays the resolved absolute binary path
-- [ ] `resume` without a TTY prints the command and exits rather than spawning
+- [x] Non-UUID ids are dropped and reported, never spawned
+- [x] Codex/Droid in-file id matches filename stem, else dropped
+- [x] `cwd` is absolute, `realpath`-resolved, and an existing directory before spawn
+- [x] A cwd outside `$HOME` or inside a store root requires `--yes`
+- [x] No control character, ESC, or bidi override reaches a TTY from any command
+- [x] `resume` displays the resolved absolute binary path
+- [x] `resume` without a TTY prints the command and exits rather than spawning
 
 ## Risks
 
