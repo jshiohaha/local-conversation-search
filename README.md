@@ -78,6 +78,12 @@ It is **incremental**: a session whose store file hasn't changed since its last 
 skipped, so re-running is cheap and idempotent. A full first run of a 1,198-conversation
 store takes about a minute; subsequent runs are near-instant.
 
+Re-syncing picks up both *new* conversations and ones that **changed** — a session you
+continued yesterday is re-exported, not skipped. And because a conversation's filename
+encodes its title and date, both of which move as the harness refines a title or you resume
+on a later day, `sync` identifies each export by the session id in its front matter and
+removes the stale name. One conversation is always exactly one file.
+
 Each file opens with front matter and a ready-to-paste resume line:
 
 ```markdown

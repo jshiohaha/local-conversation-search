@@ -1,9 +1,10 @@
 import { execFile } from 'node:child_process';
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { hydrateAll, scanAll } from '../harness/index.ts';
+import { head } from '../jsonl.ts';
 import { renderMarkdown, scanSecrets, slug } from '../markdown.ts';
 import { readTurns } from '../transcript.ts';
 import { abbreviate, sanitizeCell, shortenPath } from '../text.ts';
@@ -22,6 +23,14 @@ export type SyncOptions = {
   json: boolean;
 };
 
+/**
+ * Where output goes. Injectable so tests can assert on it without reaching for
+ * process.stdout — monkeypatching that swallows the test reporter's own output
+ * and silently hides passing tests.
+ */
+export type Sink = { out: (s: string) => void; err: (s: string) => void };
+const consoleSink: Sink = { out, err };
+
 export const defaultArchiveDir = (env: NodeJS.ProcessEnv = process.env): string =>
   env.CONVO_ARCHIVE ?? join(env.HOME ?? homedir(), 'conversations');
 
@@ -34,6 +43,7 @@ export const defaultArchiveDir = (env: NodeJS.ProcessEnv = process.env): string 
 export const runSync = async (
   harnesses: readonly Harness[],
   opts: SyncOptions,
+  sink: Sink = consoleSink,
 ): Promise<number> => {
   const { sessions, problems } = await scanAll(harnesses);
   await hydrateAll(harnesses, sessions, problems);
@@ -42,15 +52,29 @@ export const runSync = async (
   const home = homedir();
   await mkdir(opts.dir, { recursive: true });
   await ensureRepo(opts.dir);
+  const existing = await indexArchive(opts.dir);
 
-  type Result = { path: string; written: boolean; bytes: number; secrets: string[] };
+  // Any file carrying this session id under a name that has since moved is a
+  // previous export, not a second conversation.
+  const dropStale = async (s: Session, keep: string): Promise<string[]> => {
+    const gone: string[] = [];
+    for (const old of existing.get(s.id) ?? []) {
+      if (old === keep) continue;
+      await rm(join(opts.dir, old), { force: true });
+      gone.push(old);
+    }
+    return gone;
+  };
+
+  type Result = { path: string; written: boolean; bytes: number; secrets: string[]; pruned: string[] };
 
   const results = await pmap(sessions, CONCURRENCY, async (s): Promise<Result | null> => {
-    const rel = archivePath(s, short.get(s.id) ?? s.id.slice(0, 8), home);
+    const rel = archivePath(s, home);
     const abs = join(opts.dir, rel);
     try {
       if (!opts.force && (await stat(abs)).mtimeMs >= s.updatedAt) {
-        return { path: rel, written: false, bytes: 0, secrets: [] };
+        // Unchanged, but an older export may still sit under a stale name.
+        return { path: rel, written: false, bytes: 0, secrets: [], pruned: await dropStale(s, rel) };
       }
     } catch {
       /* not exported yet */
@@ -61,7 +85,13 @@ export const runSync = async (
       const md = renderMarkdown(s, turns, short.get(s.id) ?? s.id.slice(0, 8));
       await mkdir(dirname(abs), { recursive: true });
       await writeFile(abs, md, { mode: 0o600 });
-      return { path: rel, written: true, bytes: md.length, secrets: scanSecrets(md) };
+      return {
+        path: rel,
+        written: true,
+        bytes: md.length,
+        secrets: scanSecrets(md),
+        pruned: await dropStale(s, rel),
+      };
     } catch (e) {
       problems.push({
         harness: s.harness,
@@ -75,11 +105,12 @@ export const runSync = async (
 
   const ok = results.filter((r): r is Result => r !== null);
   const written = ok.filter((r) => r.written);
+  const pruned = ok.flatMap((r) => r.pruned);
   const flagged = written.filter((r) => r.secrets.length > 0);
   const bytes = written.reduce((a, r) => a + r.bytes, 0);
 
   if (opts.json) {
-    out(
+    sink.out(
       `${JSON.stringify(
         {
           schemaVersion: 1,
@@ -89,6 +120,7 @@ export const runSync = async (
             exported: written.length,
             skipped: ok.length - written.length,
             bytes,
+            pruned,
             flagged: flagged.map((f) => ({ path: f.path, matched: f.secrets })),
           },
           warnings: problems,
@@ -98,34 +130,91 @@ export const runSync = async (
       )}\n`,
     );
   } else {
-    out(
-      `${written.length} exported, ${ok.length - written.length} unchanged — ${(bytes / 1e6).toFixed(1)} MB into ${opts.dir}\n`,
+    sink.out(
+      `${written.length} exported, ${ok.length - written.length} unchanged` +
+        (pruned.length ? `, ${pruned.length} renamed` : '') +
+        ` — ${(bytes / 1e6).toFixed(1)} MB into ${opts.dir}\n`,
     );
   }
 
   // Warned, never redacted — that is the configured behaviour. Listed
   // individually so each one can actually be dealt with.
   if (flagged.length) {
-    err(`\n⚠ ${flagged.length} exported conversation(s) contain secret-shaped strings:\n`);
+    sink.err(`\n⚠ ${flagged.length} exported conversation(s) contain secret-shaped strings:\n`);
     for (const f of flagged.slice(0, 25)) {
-      err(`   ${sanitizeCell(f.path)}\n      ${f.secrets.join(', ')}\n`);
+      sink.err(`   ${sanitizeCell(f.path)}\n      ${f.secrets.join(', ')}\n`);
     }
-    if (flagged.length > 25) err(`   … and ${flagged.length - 25} more\n`);
-    err(`\n  These are now on disk in ${opts.dir}. Review before committing —\n`);
-    err(`  secrets are hard to remove from git history once pushed.\n`);
+    if (flagged.length > 25) sink.err(`   … and ${flagged.length - 25} more\n`);
+    sink.err(`\n  These are now on disk in ${opts.dir}. Review before committing —\n`);
+    sink.err(`  secrets are hard to remove from git history once pushed.\n`);
   }
-  if (problems.length) err(`${problems.length} session(s) could not be read — run \`convo doctor\`\n`);
+  if (problems.length) sink.err(`${problems.length} session(s) could not be read — run \`convo doctor\`\n`);
 
-  if (opts.commit && written.length) await commitAll(opts.dir, written.length);
+  if (opts.commit && written.length) await commitAll(opts.dir, written.length, sink);
   return EXIT.OK;
 };
 
-/** `<harness>/<project>/<date>-<title>-<shortid>.md` — browsable and greppable. */
-const archivePath = (s: Session, shortId: string, home: string): string => {
+/**
+ * `<harness>/<project>/<date>-<title>-<stem>.md` — browsable and greppable.
+ *
+ * The stem is the first 8 characters of the session id, NOT the display
+ * abbreviation: the display one lengthens as the corpus grows, which would
+ * rename every affected file on some future sync.
+ */
+const archivePath = (s: Session, home: string): string => {
   const project = s.cwd ? slug(shortenPath(s.cwd, home).replace(/\//g, '-'), 70) : 'unknown';
   const date = new Date(s.updatedAt).toISOString().slice(0, 10);
-  return join(s.harness, project, `${date}-${slug(s.title ?? 'untitled', 50)}-${shortId}.md`);
+  return join(s.harness, project, `${date}-${slug(s.title ?? 'untitled', 50)}-${stem(s)}.md`);
 };
+
+const stem = (s: Session): string => s.id.replace(/-/g, '').slice(0, 8);
+
+/**
+ * Map every already-exported file to the session id in its front matter.
+ *
+ * Pruning by filename cannot work: the name encodes the title and the date,
+ * both of which move between syncs, and an earlier version of this command
+ * used a different suffix entirely. The id inside the file is the only stable
+ * identity, so the index is built from that — which also keeps the prune
+ * correct across any future naming change.
+ */
+const indexArchive = async (archive: string): Promise<Map<string, string[]>> => {
+  const byId = new Map<string, string[]>();
+
+  const walk = async (rel: string): Promise<void> => {
+    let entries;
+    try {
+      entries = await readdir(join(archive, rel), { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      if (e.name.startsWith('.')) continue;
+      const child = rel ? join(rel, e.name) : e.name;
+      if (e.isDirectory()) {
+        await walk(child);
+      } else if (e.name.endsWith('.md')) {
+        const id = await idOf(join(archive, child));
+        if (!id) continue;
+        const list = byId.get(id);
+        if (list) list.push(child);
+        else byId.set(id, [child]);
+      }
+    }
+  };
+
+  await walk('');
+  return byId;
+};
+
+/** Front matter sits in the first few lines; the body is never read. */
+const idOf = async (file: string): Promise<string | null> => {
+  const buf = await head(file, 512).catch(() => null);
+  if (!buf) return null;
+  const m = /^id:\s*(\S+)\s*$/m.exec(buf.toString('utf8'));
+  return m?.[1] ?? null;
+};
+
 
 const git = async (dir: string, ...args: string[]): Promise<string> => {
   const { stdout } = await run('git', ['-C', dir, ...args]);
@@ -191,14 +280,14 @@ const ensureRepo = async (dir: string): Promise<void> => {
   }
 };
 
-const commitAll = async (dir: string, n: number): Promise<void> => {
+const commitAll = async (dir: string, n: number, sink: Sink): Promise<void> => {
   try {
     await git(dir, 'add', '-A');
     const status = await git(dir, 'status', '--porcelain');
     if (!status.trim()) return;
     await git(dir, 'commit', '-q', '-m', `sync: ${n} conversation(s)`);
-    out(`committed ${n} conversation(s) in ${dir}\n`);
+    sink.out(`committed ${n} conversation(s) in ${dir}\n`);
   } catch (e) {
-    err(`convo: could not commit archive: ${(e as Error).message}\n`);
+    sink.err(`convo: could not commit archive: ${(e as Error).message}\n`);
   }
 };
