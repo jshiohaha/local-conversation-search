@@ -1,5 +1,5 @@
-import { existsSync, statSync } from 'node:fs';
-import { delimiter, join } from 'node:path';
+import { accessSync, constants, statSync } from 'node:fs';
+import { delimiter, isAbsolute, join } from 'node:path';
 
 /**
  * Resolve a harness binary to an absolute path.
@@ -15,16 +15,25 @@ export const resolveBinary = (
 ): string | null => {
   if (override) return isExecutable(override) ? override : null;
   for (const dir of (env.PATH ?? '').split(delimiter)) {
-    if (!dir) continue;
+    // A relative PATH entry (including "." ) would yield a non-absolute result,
+    // which defeats the point of showing the user a resolved path.
+    if (!dir || !isAbsolute(dir)) continue;
     const candidate = join(dir, name);
     if (isExecutable(candidate)) return candidate;
   }
   return null;
 };
 
+/**
+ * Must check the executable bit, not just existence: a non-executable regular
+ * file named `claude` earlier on PATH would otherwise mask the real binary and
+ * surface as an unexplained EACCES after the pre-spawn banner.
+ */
 const isExecutable = (p: string): boolean => {
   try {
-    return existsSync(p) && statSync(p).isFile();
+    if (!statSync(p).isFile()) return false;
+    accessSync(p, constants.X_OK);
+    return true;
   } catch {
     return false;
   }

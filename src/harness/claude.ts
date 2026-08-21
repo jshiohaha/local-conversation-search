@@ -1,10 +1,11 @@
-import { readdir, stat } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { stat } from 'node:fs/promises';
+import { basename } from 'node:path';
 import { lastLineContaining, scanLines, tryParse } from '../jsonl.ts';
 import { CONCURRENCY, pmap } from '../pmap.ts';
 import { isValidId } from '../text.ts';
 import { resolveBinary } from './binary.ts';
-import { existsDir, existsDirSync } from './fs.ts';
+import { existsDir, existsDirSync, listJsonlDepth1 } from './fs.ts';
+import { perFile, perFileVoid } from './guard.ts';
 import type { Harness, Problem, ScanResult, Session, SpawnSpec } from '../types.ts';
 
 /**
@@ -27,9 +28,10 @@ export const claudeHarness = (root: string, binOverride?: string): Harness => ({
     const problems: Problem[] = [];
     if (!(await existsDir(root))) return { sessions, problems };
 
-    const files = await listSessionFiles(root, problems);
+    const files = await listJsonlDepth1(root, 'claude', problems);
 
-    const rows = await pmap(files, CONCURRENCY, async (file) => {
+    const rows = await pmap(files, CONCURRENCY, (file) =>
+      perFile('claude', file, problems, async () => {
       const id = basename(file, '.jsonl');
       if (!isValidId(id)) {
         problems.push({ harness: 'claude', file, kind: 'bad-id', detail: id });
@@ -62,28 +64,34 @@ export const claudeHarness = (root: string, binOverride?: string): Harness => ({
         titleSource: null,
         branch: meta.branch,
         updatedAt: st.mtimeMs,
-        messageCount: meta.sawUserMessage ? 1 : 0,
+        hasUserMessage: false, // resolved during hydration
         file,
-        producerVersion: null,
       };
       return session;
-    });
+      }),
+    );
 
-    for (const r of rows) if (r) sessions.push(r);
-    return { sessions, problems };
+    return { sessions: rows.filter((r): r is Session => r !== null), problems };
   },
 
-  async hydrate(sessions: Session[]): Promise<void> {
-    await pmap(sessions, CONCURRENCY, async (s) => {
+  async hydrate(sessions: Session[], problems: Problem[]): Promise<void> {
+    await pmap(sessions, CONCURRENCY, (s) =>
+      perFileVoid('claude', s.file, problems, async () => {
+      if (s.titleSource !== null) return; // idempotent
       // ai-title is re-emitted as the title is refined and the last one wins.
       // Searching raw bytes backwards costs 8ms across the corpus versus 238ms
       // for a full read, with an identical answer on all 158 titled sessions.
       const line = await lastLineContaining(s.file, '"ai-title"');
       const rec = line ? tryParse(line) : null;
       const aiTitle = rec && typeof rec.aiTitle === 'string' ? rec.aiTitle : null;
+      // hasUserMessage falls out of the title chain for free: a session that
+      // produced an ai-title or a last-prompt demonstrably had user input.
+      // Probing for it separately would mean a forward scan of the whole file,
+      // which is exactly what the tail read exists to avoid.
       if (aiTitle) {
         s.title = aiTitle;
         s.titleSource = 'ai-title';
+        s.hasUserMessage = true;
         return;
       }
       const lastLine = await lastLineContaining(s.file, '"last-prompt"');
@@ -93,14 +101,17 @@ export const claudeHarness = (root: string, binOverride?: string): Harness => ({
       if (lastPrompt) {
         s.title = lastPrompt;
         s.titleSource = 'last-prompt';
+        s.hasUserMessage = true;
         return;
       }
       const first = await firstUserText(s.file);
       if (first) {
         s.title = first;
         s.titleSource = 'first-user-message';
+        s.hasUserMessage = true;
       }
-    });
+      }),
+    );
   },
 
   spawnSpec: ({ id, cwd }): SpawnSpec => ({
@@ -113,39 +124,9 @@ export const claudeHarness = (root: string, binOverride?: string): Harness => ({
   }),
 });
 
-/**
- * Depth-1 only. Subagent transcripts live at <munged>/<uuid>/subagents/agent-*.jsonl
- * — 54 files here, with a different schema, no ai-title, and ids that
- * `claude --resume` rejects. Not recursing excludes them structurally.
- */
-const listSessionFiles = async (root: string, problems: Problem[]): Promise<string[]> => {
-  const out: string[] = [];
-  const dirs = await readdir(root, { withFileTypes: true }).catch(() => []);
-  for (const d of dirs) {
-    if (!d.isDirectory()) continue;
-    const dir = join(root, d.name);
-    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
-    for (const e of entries) {
-      if (!e.name.endsWith('.jsonl')) continue;
-      if (e.isSymbolicLink()) {
-        problems.push({
-          harness: 'claude',
-          file: join(dir, e.name),
-          kind: 'symlink',
-          detail: 'symlinked session file skipped',
-        });
-        continue;
-      }
-      if (e.isFile()) out.push(join(dir, e.name));
-    }
-  }
-  return out;
-};
-
 type Meta = {
   cwd: string | null;
   branch: string | null;
-  sawUserMessage: boolean;
   /** False means the file yielded no usable record at all — junk, not a session. */
   parsedAnything: boolean;
 };
@@ -161,11 +142,10 @@ const firstCwd = async (file: string): Promise<Meta> => {
     return {
       cwd: rec.cwd,
       branch: typeof rec.gitBranch === 'string' && rec.gitBranch ? rec.gitBranch : null,
-      sawUserMessage: true,
       parsedAnything: true,
     };
   }, 512 * 1024);
-  return got ?? { cwd: null, branch: null, sawUserMessage: false, parsedAnything };
+  return got ?? { cwd: null, branch: null, parsedAnything };
 };
 
 const firstUserText = async (file: string): Promise<string | null> => {
@@ -177,6 +157,7 @@ const firstUserText = async (file: string): Promise<string | null> => {
     if (typeof c === 'string' && c.trim()) return c;
     if (Array.isArray(c)) {
       for (const part of c) {
+        if (!part || typeof part !== 'object') continue;
         const t = (part as { text?: unknown }).text;
         if (typeof t === 'string' && t.trim()) return t;
       }

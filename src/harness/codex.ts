@@ -1,10 +1,11 @@
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { head, scanLines, tryParse } from '../jsonl.ts';
+import { head, lastLineContaining, scanLines, tryParse } from '../jsonl.ts';
 import { CONCURRENCY, pmap } from '../pmap.ts';
 import { isValidId } from '../text.ts';
 import { resolveBinary } from './binary.ts';
 import { existsDir, existsDirSync } from './fs.ts';
+import { perFile, perFileVoid } from './guard.ts';
 import type { Harness, Problem, ScanResult, Session, SpawnSpec } from '../types.ts';
 
 /**
@@ -36,7 +37,8 @@ export const codexHarness = (
       if (await existsDir(r)) await collect(r, files, problems, 0);
     }
 
-    const rows = await pmap(files, CONCURRENCY, async (file) => {
+    const rows = await pmap(files, CONCURRENCY, (file) =>
+      perFile('codex', file, problems, async () => {
       const m = ROLLOUT.exec(file.slice(file.lastIndexOf('/') + 1));
       const fileId = m?.[1];
       if (!fileId || !isValidId(fileId)) {
@@ -55,7 +57,11 @@ export const codexHarness = (
       // window is enough, and extracting by byte scan avoids parsing 47KB of
       // JSON we do not want. Verified 961/961 against a full parse of line 1.
       const buf = await head(file, 1024);
-      const text = buf.toString('utf8');
+      // Bound to line 1. Without this, extract() walks into line 2 and pulls a
+      // response_item's id, which then fails the cross-check below and drops
+      // the session with a misleading "forged id" diagnostic.
+      const nl = buf.indexOf(0x0a);
+      const text = buf.toString('utf8', 0, nl === -1 ? buf.length : nl);
       const id = extract(text, 'id') ?? fileId;
       const cwd = extract(text, 'cwd');
 
@@ -82,53 +88,56 @@ export const codexHarness = (
         titleSource: null,
         branch: null, // git.branch sits after base_instructions; deferred to hydrate
         updatedAt: st.mtimeMs,
-        messageCount: 1, // corrected during hydration
+        hasUserMessage: false, // resolved during hydration
         file,
-        producerVersion: extract(text, 'cli_version'),
       };
       return session;
-    });
+      }),
+    );
 
-    for (const r of rows) if (r) sessions.push(r);
-    return { sessions, problems };
+    return { sessions: rows.filter((r): r is Session => r !== null), problems };
   },
 
-  async hydrate(sessions: Session[]): Promise<void> {
+  async hydrate(sessions: Session[], problems: Problem[]): Promise<void> {
     // session_index.jsonl looks like exactly the index we want, but it holds 94
     // rows against 961 sessions. Only ever an overlay for titles.
     const names = await threadNames(opts.indexFile);
 
-    await pmap(sessions, CONCURRENCY, async (s) => {
+    await pmap(sessions, CONCURRENCY, (s) =>
+      perFileVoid('codex', s.file, problems, async () => {
+      if (s.titleSource !== null && s.branch !== null) return; // idempotent
       const named = names.get(s.id);
       if (named) {
         s.title = named;
         s.titleSource = 'thread-name';
       }
 
-      // Reaching the first user message costs p50 40KB, p95 237KB, max 1.4MB,
-      // and 8% of files have none at all. Over 961 files that is 193ms; over
-      // the ~30 rows we actually display it is free.
-      const got = await scanLines<{ text?: string; branch?: string }>(s.file, (line) => {
+      // Branch: the LAST git.branch record wins (sessions switch branches
+      // mid-run). Searching backwards in byte space finds it without decoding
+      // the file — the same trick the claude adapter uses for ai-title, and the
+      // difference between a corpus-wide query taking 1.5s and well under 1s.
+      const branchLine = await lastLineContaining(s.file, '"branch"');
+      const bRec = branchLine ? tryParse(branchLine) : null;
+      const bPay = bRec?.payload as { git?: { branch?: unknown } } | undefined;
+      if (typeof bPay?.git?.branch === 'string' && bPay.git.branch) s.branch = bPay.git.branch;
+
+      // Title: reaching the first user message costs p50 40KB, p95 237KB, max
+      // 1.4MB, and 8% of files have none at all — so stop at the first hit.
+      const text = await scanLines<string>(s.file, (line) => {
         const rec = tryParse(line);
-        if (!rec) return undefined;
-        if (rec.type === 'turn_context' || rec.type === 'session_meta') {
-          const p = rec.payload as { git?: { branch?: unknown } } | undefined;
-          const b = p?.git?.branch;
-          if (typeof b === 'string' && b) s.branch = b;
-          return undefined;
-        }
-        if (rec.type !== 'event_msg') return undefined;
+        if (!rec || rec.type !== 'event_msg') return undefined;
         const p = rec.payload as { type?: unknown; message?: unknown } | undefined;
         if (p?.type !== 'user_message') return undefined;
-        return typeof p.message === 'string' ? { text: p.message } : undefined;
+        return typeof p.message === 'string' ? p.message : undefined;
       });
 
-      s.messageCount = got?.text ? 1 : 0;
-      if (!s.title && got?.text) {
-        s.title = got.text;
+      s.hasUserMessage = text !== undefined;
+      if (!s.title && text) {
+        s.title = text;
         s.titleSource = 'first-user-message';
       }
-    });
+      }),
+    );
   },
 
   spawnSpec: ({ id, cwd }): SpawnSpec => ({

@@ -1,4 +1,5 @@
 import { open } from 'node:fs/promises';
+import { StringDecoder } from 'node:string_decoder';
 
 /**
  * Positional reads only. The scan is CPU-bound on Buffer->string decoding
@@ -11,24 +12,26 @@ import { open } from 'node:fs/promises';
  * sync serialises and measured 55% slower across a corpus.
  */
 
-/** One pathological file must not be able to stall or OOM the whole scan. */
-export const MAX_FILE_BYTES = 1024 * 1024;
+/**
+ * One pathological file must not stall or OOM the scan. Set above the largest
+ * single line observed in a real store (1.1MB) so the growth loop in
+ * lastLineContaining can actually clear it.
+ */
+const MAX_FILE_BYTES = 4 * 1024 * 1024;
 
 /**
  * Bytes read, so the byte budget can be asserted in a test. Bytes are the
  * leading indicator for this tool's cost — wall clock is the lagging one, and
  * a byte count does not drift with hardware.
  */
-export const counter = { bytes: 0, opens: 0 };
+export const counter = { bytes: 0 };
 export const resetCounter = (): void => {
   counter.bytes = 0;
-  counter.opens = 0;
 };
 
 /** Read the first `n` bytes. Returns fewer if the file is shorter. */
 export const head = async (file: string, n: number): Promise<Buffer> => {
   const fh = await open(file, 'r');
-  counter.opens++;
   try {
     const buf = Buffer.allocUnsafe(n);
     const { bytesRead } = await fh.read(buf, 0, n, 0);
@@ -39,18 +42,18 @@ export const head = async (file: string, n: number): Promise<Buffer> => {
   }
 };
 
-export type Tail = { buf: Buffer; fromStart: boolean };
+type Window = { buf: Buffer; start: number; size: number };
 
 /**
  * Read the last `n` bytes, trimmed forward to the first newline so the caller
  * never sees a partial leading record.
  *
- * `fromStart` reports that the window covers the entire file, which is how the
- * caller distinguishes "no match in this file" from "no match in the window".
+ * Safe to decode: both ends of the slice land on a newline, which is ASCII, so
+ * no multi-byte sequence is ever cut. (scanLines cannot assume this — see the
+ * StringDecoder there.)
  */
-export const tail = async (file: string, n: number): Promise<Tail> => {
+const tail = async (file: string, n: number): Promise<Window> => {
   const fh = await open(file, 'r');
-  counter.opens++;
   try {
     const { size } = await fh.stat();
     const start = Math.max(0, size - n);
@@ -59,10 +62,12 @@ export const tail = async (file: string, n: number): Promise<Tail> => {
     const { bytesRead } = await fh.read(buf, 0, len, start);
     counter.bytes += bytesRead;
     const win = buf.subarray(0, bytesRead);
-    if (start === 0) return { buf: win, fromStart: true };
+    if (start === 0) return { buf: win, start, size };
     // Drop the partial first line, or JSON.parse fails and the catch swallows it.
     const nl = win.indexOf(0x0a);
-    return nl === -1 ? { buf: win.subarray(0, 0), fromStart: false } : { buf: win.subarray(nl + 1), fromStart: false };
+    return nl === -1
+      ? { buf: win.subarray(0, 0), start, size }
+      : { buf: win.subarray(nl + 1), start, size };
   } finally {
     await fh.close();
   }
@@ -72,11 +77,10 @@ export const tail = async (file: string, n: number): Promise<Tail> => {
  * Find the LAST line containing `needle` by searching raw bytes, then decode
  * only that one line.
  *
- * Growth loop guards against giant records: the corpus contains a single
- * 1.1MB line and 67 lines over 64KB. If a file ends inside one, a fixed window
- * holds no complete line boundary and would silently return null — which is
- * indistinguishable from "this session has no title" and falls through to a
- * worse fallback with no error.
+ * The window grows until it either finds the needle or covers the whole file.
+ * Growing on "no match yet" rather than only on "no newline yet" is what makes
+ * this correct: a title further back than the initial window would otherwise be
+ * reported as absent, silently, and so would its fallback.
  */
 export const lastLineContaining = async (
   file: string,
@@ -84,8 +88,8 @@ export const lastLineContaining = async (
   startWindow = 64 * 1024,
 ): Promise<string | null> => {
   const pat = Buffer.from(needle);
-  for (let win = startWindow; win <= MAX_FILE_BYTES; win *= 2) {
-    const { buf, fromStart } = await tail(file, win);
+  for (let win = startWindow; ; win *= 2) {
+    const { buf, start, size } = await tail(file, win);
     const hit = buf.lastIndexOf(pat);
     if (hit !== -1) {
       const from = buf.lastIndexOf(0x0a, hit) + 1;
@@ -93,16 +97,14 @@ export const lastLineContaining = async (
       if (to === -1) to = buf.length;
       return buf.toString('utf8', from, to);
     }
-    // Covered the whole file, or the window holds at least one full line and
-    // still has no match: the answer really is "not present".
-    if (fromStart || buf.indexOf(0x0a) !== -1) return null;
+    // Covered the whole file, or refusing to read further: really not present.
+    if (start === 0 || win >= size || win >= MAX_FILE_BYTES) return null;
   }
-  return null;
 };
 
 /**
  * Stream lines until `stop` returns a value, reading at most `maxBytes`.
- * Used only during hydration, so it runs over ~30 files rather than ~1,200.
+ * Used during hydration and the structural cwd probe.
  */
 export const scanLines = async <T>(
   file: string,
@@ -110,17 +112,22 @@ export const scanLines = async <T>(
   maxBytes = MAX_FILE_BYTES,
 ): Promise<T | undefined> => {
   const fh = await open(file, 'r');
-  counter.opens++;
   try {
     const chunk = Buffer.allocUnsafe(64 * 1024);
+    // Chunks cut at arbitrary byte offsets, so a multi-byte character can
+    // straddle the boundary. Decoding each chunk independently turns it into
+    // replacement characters on both sides — permanently, and silently, since
+    // the mojibake sits inside a valid JSON string and still parses.
+    const decoder = new StringDecoder('utf8');
     let carry = '';
     let pos = 0;
     while (pos < maxBytes) {
-      const { bytesRead } = await fh.read(chunk, 0, chunk.length, pos);
+      const want = Math.min(chunk.length, maxBytes - pos);
+      const { bytesRead } = await fh.read(chunk, 0, want, pos);
       if (bytesRead === 0) break;
       counter.bytes += bytesRead;
       pos += bytesRead;
-      const text = carry + chunk.toString('utf8', 0, bytesRead);
+      const text = carry + decoder.write(chunk.subarray(0, bytesRead));
       const lines = text.split('\n');
       carry = lines.pop() ?? '';
       for (const line of lines) {
@@ -129,7 +136,8 @@ export const scanLines = async <T>(
         if (got !== undefined) return got;
       }
     }
-    // A live harness may be mid-append; the trailing partial line is normal.
+    // A live harness may be mid-append; a trailing partial line is normal.
+    carry += decoder.end();
     if (carry) return stop(carry);
     return undefined;
   } finally {

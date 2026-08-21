@@ -66,7 +66,7 @@ prefix if you prefer.
 
 ```
 convo [query] [--harness N] [-n 30] [--include-empty] [--json]
-convo resume <id-prefix> [--yes] [--print] [--json]
+convo resume <id-prefix> [--yes] [--json]
 convo doctor [--json]
 ```
 
@@ -76,7 +76,6 @@ convo doctor [--json]
 | `-n, --limit <N>` | Rows to show. Default 30. |
 | `--include-empty` | Include sessions with no user message. |
 | `--json` | Machine-readable envelope on stdout. |
-| `--print` | Print the resume command instead of running it. |
 | `--yes` | Allow resuming into an unusual working directory. |
 
 `⚠` marks a session whose working directory no longer exists — a deleted worktree or a
@@ -102,8 +101,8 @@ stdout carries data; everything else goes to stderr, so pipes stay clean.
 
 ```sh
 convo --json | jq -r '.data[] | select(.harness=="codex") | .cwd' | sort -u
-convo resume cf86 --print          # the shell command, safely quoted
-convo resume cf86 --json           # { bin, args, cwd, shell }
+convo resume cf86 | cat             # the shell command, safely quoted
+convo resume cf86 --json            # { bin, args, cwd, shell }
 ```
 
 In a non-TTY, `convo resume` prints the command rather than launching — an interactive TUI
@@ -119,7 +118,9 @@ A two-phase scan, no index, no daemon, no background process.
 - **Phase C** resolves titles for the ~30 rows actually being displayed.
 
 Titles are the expensive field, so fetching only the ones you'll see is what keeps this
-fast. Over a 1,198-session, 645 MB store it reads **15 MB** and finishes in about **55 ms**.
+fast. Over a 1,198-session, 645 MB store a bare listing reads **25 MB** and finishes in about
+**120 ms**. A corpus-wide query costs more (~0.9 s), because matching on titles and branches
+means hydrating everything — a slow correct answer beats a fast wrong one.
 
 The scan is CPU-bound, not I/O-bound: reading every byte of that store costs ~5 ms, while
 decoding those bytes into JS strings costs ~240 ms. Everything here is built to decode as

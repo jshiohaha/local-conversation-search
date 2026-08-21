@@ -5,13 +5,13 @@ import { runResume } from './commands/resume.ts';
 import { runDoctor } from './commands/doctor.ts';
 import { EXIT } from './exit.ts';
 import { err, out } from './io.ts';
-import type { HarnessName } from './types.ts';
+import type { Harness, HarnessName } from './types.ts';
 
 const USAGE = `convo — every AI-harness conversation, from anywhere
 
 usage:
   convo [query] [--harness N] [-n 30] [--include-empty] [--json]
-  convo resume <id-prefix> [--yes] [--print] [--json]
+  convo resume <id-prefix> [--yes] [--json]
   convo doctor [--json]
 
   query substring-matches title, working directory, and branch — so
@@ -24,7 +24,6 @@ options:
   --include-empty    include sessions with no user message
   --json             machine-readable envelope on stdout
   --yes              allow resuming into an unusual working directory
-  --print            print the command instead of running it
 
 exit codes:
   0 ok · 2 usage · 3 no matches · 4 ambiguous prefix · 5 harness unavailable
@@ -39,7 +38,6 @@ const OPTIONS = {
   'include-empty': { type: 'boolean' },
   json: { type: 'boolean' },
   yes: { type: 'boolean' },
-  print: { type: 'boolean' },
   help: { type: 'boolean', short: 'h' },
 } as const;
 
@@ -71,7 +69,10 @@ const parseHarnesses = (raw: unknown): HarnessName[] | undefined => {
   return out;
 };
 
-export const main = async (argv: string[]): Promise<number> => {
+export const main = async (
+  argv: string[],
+  harnesses: readonly Harness[] = allHarnesses(),
+): Promise<number> => {
   // `convo`, `convo -n 5`, and `convo kelpfarm` must all mean `list`. Treating
   // argv[0] as a command unconditionally would send `--harness` to the unknown-
   // command branch.
@@ -96,7 +97,6 @@ export const main = async (argv: string[]): Promise<number> => {
     return EXIT.OK;
   }
 
-  const harnesses = allHarnesses();
   const json = Boolean(values.json);
 
   switch (command) {
@@ -115,7 +115,6 @@ export const main = async (argv: string[]): Promise<number> => {
       return await runResume(harnesses, {
         prefix,
         yes: Boolean(values.yes),
-        print: Boolean(values.print),
         json,
       });
     }

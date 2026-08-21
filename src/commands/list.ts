@@ -1,5 +1,5 @@
 import { homedir } from 'node:os';
-import { hydrate, markCwdExists, scanAll } from '../harness/index.ts';
+import { hydrateAll, markCwdExists, scanAll } from '../harness/index.ts';
 import { abbreviate, humanAge, pad, sanitizeCell, shortenPath, truncate } from '../text.ts';
 import { EXIT } from '../exit.ts';
 import { out, err } from '../io.ts';
@@ -17,37 +17,48 @@ export const runList = async (
   harnesses: readonly Harness[],
   opts: ListOptions,
 ): Promise<number> => {
+  // Always scan every harness, even when --harness filters the output. Short
+  // ids must be unambiguous against the WHOLE corpus, because the prefix
+  // printed here is an invitation to run `convo resume` — which scans all
+  // harnesses regardless of what was filtered here.
+  const { sessions, problems } = await scanAll(harnesses);
   const wanted = opts.harnesses?.length
     ? harnesses.filter((h) => opts.harnesses?.includes(h.name))
     : harnesses;
 
-  const { sessions, problems } = await scanAll(wanted);
+  const inScope = opts.harnesses?.length
+    ? sessions.filter((s) => opts.harnesses?.includes(s.harness))
+    : sessions;
 
-  // Filter before hydrating: the whole point of the two-phase scan is that
-  // titles get resolved for ~30 rows, not ~1,200.
-  let rows = sessions;
-  if (!opts.includeEmpty) rows = rows.filter((s) => s.messageCount > 0);
+  let rows: Session[];
 
-  // cwd and branch come free from the structural pass, so those match across
-  // the whole corpus. Only a title match needs hydration, so hydrate a bounded
-  // recent slab for that and union the two — otherwise `convo kelpfarm` would
-  // silently miss every session older than the slab.
   if (opts.query) {
+    // Hydrate everything before matching. Titles and codex branches only exist
+    // after hydration, so searching a "recent slab" made results depend on -n:
+    // `convo axum` found nothing while `convo axum -n 2000` found three. A
+    // wrong answer is worse than a slow one, and the full hydrate measures
+    // ~290ms over 1,198 sessions.
+    await hydrateAll(harnesses, inScope, problems);
     const q = opts.query.toLowerCase();
-    const byPath = rows.filter((s) => [s.cwd, s.branch].some((f) => f?.toLowerCase().includes(q)));
-
-    const slab = rows.slice(0, Math.max(opts.limit * 20, 400));
-    await hydrate(wanted, slab);
-    const byTitle = slab.filter((s) => s.title?.toLowerCase().includes(q));
-
-    const seen = new Set(byPath.map((s) => s.id));
-    rows = [...byPath, ...byTitle.filter((s) => !seen.has(s.id))].sort(
-      (a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id),
+    rows = inScope.filter((s) =>
+      [s.title, s.cwd, s.branch].some((f) => f?.toLowerCase().includes(q)),
     );
+    if (!opts.includeEmpty) rows = rows.filter((s) => s.hasUserMessage);
+    rows = rows.slice(0, opts.limit);
+  } else {
+    // No query: hydrate a small working set, then take what survives. The empty
+    // filter has to run AFTER hydration, because that is where hasUserMessage
+    // is resolved — filtering before it made --include-empty a silent no-op.
+    rows = [];
+    const step = Math.max(opts.limit * 2, 40);
+    for (let from = 0; from < inScope.length && rows.length < opts.limit; from += step) {
+      const batch = inScope.slice(from, from + step);
+      await hydrateAll(harnesses, batch, problems);
+      rows.push(...(opts.includeEmpty ? batch : batch.filter((s) => s.hasUserMessage)));
+    }
+    rows = rows.slice(0, opts.limit);
   }
 
-  rows = rows.slice(0, opts.limit);
-  await hydrate(wanted, rows);
   await markCwdExists(rows);
 
   if (opts.json) {
@@ -56,10 +67,7 @@ export const runList = async (
         {
           schemaVersion: 1,
           command: 'list',
-          data: rows.map((s) => ({
-            ...s,
-            updatedAtIso: new Date(s.updatedAt).toISOString(),
-          })),
+          data: rows.map((s) => ({ ...s, updatedAtIso: new Date(s.updatedAt).toISOString() })),
           warnings: problems,
         },
         null,
@@ -75,15 +83,13 @@ export const runList = async (
     return EXIT.NO_MATCH;
   }
 
-  // Over ALL sessions, not just the displayed rows: a prefix printed here must
-  // still be unambiguous when passed to `convo resume`.
   const short = abbreviate(sessions.map((s) => s.id));
   const idWidth = Math.max(2, ...rows.map((s) => (short.get(s.id) ?? '').length));
   const home = homedir();
   // Titles are model-generated or, on fallback, a whole pasted prompt. Cap to
   // the terminal so one row cannot flood the listing.
   const cols = process.stdout.columns ?? 100;
-  const titleWidth = Math.max(24, cols - (7 + idWidth + 5 + 34 + 10));
+  const titleWidth = Math.max(24, cols - (7 + idWidth + 5 + 34 + 12));
 
   out(
     `${[pad('HARNESS', 7), pad('ID', idWidth), pad('WHEN', 5), pad('PROJECT', 34), 'TITLE'].join(
@@ -112,11 +118,4 @@ export const runList = async (
     err(`${problems.length} file(s) could not be read — run \`convo doctor\`\n`);
   }
   return EXIT.OK;
-};
-
-export const filterByQuery = (sessions: readonly Session[], q: string): Session[] => {
-  const needle = q.toLowerCase();
-  return sessions.filter((s) =>
-    [s.title, s.cwd, s.branch].some((f) => f?.toLowerCase().includes(needle)),
-  );
 };

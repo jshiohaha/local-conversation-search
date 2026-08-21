@@ -28,11 +28,12 @@ export type Session = {
   branch: string | null;
   /** File mtime, epoch ms. */
   updatedAt: number;
-  /** 0 means abandoned; hidden unless --include-empty. */
-  messageCount: number;
+  /**
+   * Whether the session has any real user message. Resolved during hydration,
+   * so the empty filter must run AFTER hydrate — not before.
+   */
+  hasUserMessage: boolean;
   file: string;
-  /** Codex reports cli_version; the others carry nothing comparable. */
-  producerVersion: string | null;
 };
 
 export type ProblemKind =
@@ -41,7 +42,7 @@ export type ProblemKind =
   | 'unparseable'
   | 'empty'
   | 'symlink'
-  | 'oversized';
+  | 'unreadable';
 
 export type Problem = {
   harness: HarnessName;
@@ -71,8 +72,13 @@ export type Harness = {
   detect(): Detection;
   /** Phase A: structural fields for every session. Cheap, bounded reads. */
   scan(): Promise<ScanResult>;
-  /** Phase C: expensive fields, for displayed rows only. Mutates in place. */
-  hydrate(sessions: Session[]): Promise<void>;
+  /**
+   * Phase C: expensive fields, for displayed rows only. Mutates the given
+   * sessions in place — the merged list and any working set share identity by
+   * design. Owns: title, titleSource, branch, hasUserMessage.
+   * Idempotent: re-hydrating an already-hydrated session is a no-op.
+   */
+  hydrate(sessions: Session[], problems: Problem[]): Promise<void>;
   /**
    * Pure. The command spawns, not the harness — that is what makes this
    * testable without launching anything.

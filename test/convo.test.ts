@@ -12,6 +12,7 @@ import { scanAll } from '../src/harness/index.ts';
 import { abbreviate, isValidId, sanitizeCell, truncate, displayWidth } from '../src/text.ts';
 import { shq, shellForm } from '../src/commands/resume.ts';
 import { lastLineContaining, counter as readCounter, resetCounter } from '../src/jsonl.ts';
+import type { Problem } from '../src/types.ts';
 import { main } from '../src/cli.ts';
 import { EXIT } from '../src/exit.ts';
 import {
@@ -44,7 +45,7 @@ test('claude: last ai-title wins, and is found far from the top of the file', as
   const h = claudeHarness(s.claude);
   writeClaudeSession(s, { aiTitle: 'Fix timelock decoding', padLines: 400 });
   const { sessions } = await h.scan();
-  await h.hydrate(sessions);
+  await h.hydrate(sessions, []);
   assert.equal(sessions[0]?.title, 'Fix timelock decoding');
   assert.equal(sessions[0]?.titleSource, 'ai-title');
 });
@@ -55,7 +56,7 @@ test('claude: title falls back through last-prompt to first user message', async
   writeClaudeSession(s, { id: UUID_A, lastPrompt: 'the last prompt' });
   writeClaudeSession(s, { id: UUID_B, project: '-tmp-p2', userText: 'the first message' });
   const { sessions } = await h.scan();
-  await h.hydrate(sessions);
+  await h.hydrate(sessions, []);
   const byId = new Map(sessions.map((x) => [x.id, x]));
   assert.equal(byId.get(UUID_A)?.titleSource, 'last-prompt');
   assert.equal(byId.get(UUID_B)?.titleSource, 'first-user-message');
@@ -79,7 +80,6 @@ test('codex: id and cwd come out of a 1KB window despite a 20KB line 1', async (
   assert.equal(sessions.length, 1);
   assert.equal(sessions[0]?.id, UUID_C);
   assert.equal(sessions[0]?.cwd, '/tmp/kelpfarm');
-  assert.equal(sessions[0]?.producerVersion, '0.53.0');
 });
 
 test('codex: branch is deferred to hydration, since it sits after base_instructions', async () => {
@@ -88,7 +88,7 @@ test('codex: branch is deferred to hydration, since it sits after base_instructi
   writeCodexSession(s, { branch: 'feature/x', userMessage: 'hello there' });
   const { sessions } = await h.scan();
   assert.equal(sessions[0]?.branch, null);
-  await h.hydrate(sessions);
+  await h.hydrate(sessions, []);
   assert.equal(sessions[0]?.branch, 'feature/x');
   assert.equal(sessions[0]?.title, 'hello there');
 });
@@ -211,7 +211,7 @@ test('scanning never writes to the store', async () => {
   const before = fingerprint();
   const hs = [claudeHarness(s.claude), codexHarness(s.codex), droidHarness(s.droid)];
   const { sessions } = await scanAll(hs);
-  for (const h of hs) await h.hydrate(sessions.filter((x) => x.harness === h.name));
+  for (const h of hs) await h.hydrate(sessions.filter((x) => x.harness === h.name), []);
   assert.equal(fingerprint(), before, 'store must be byte-identical after a scan');
 });
 
@@ -325,7 +325,7 @@ test('claude title resolution reads the tail, not the whole file', async () => {
   const h = claudeHarness(s.claude);
   const { sessions } = await h.scan();
   resetCounter();
-  await h.hydrate(sessions);
+  await h.hydrate(sessions, []);
   assert.equal(sessions[0]?.title, 'tail read');
   const size = statSync(sessions[0]?.file as string).size;
   assert.ok(size > 300_000, 'fixture should be large enough for this to mean something');
@@ -338,15 +338,18 @@ test('claude title resolution reads the tail, not the whole file', async () => {
 // ------------------------------------------------------------------ cli
 
 test('bare flags are treated as a list query, not an unknown command', async () => {
-  // `convo --harness claude` must not hit the unknown-command branch.
-  const code = await main(['--harness', 'claude', '-n', '1']);
-  assert.ok(code === EXIT.OK || code === EXIT.NO_MATCH);
+  // `convo --harness claude` must not hit the unknown-command branch. Runs
+  // against a fixture store, not the developer's real ~/.claude.
+  const s = makeStore();
+  writeClaudeSession(s, { aiTitle: 'hello', userText: 'hi there' });
+  const code = await main(['--harness', 'claude', '-n', '1'], [claudeHarness(s.claude)]);
+  assert.equal(code, EXIT.OK);
 });
 
 test('a non-numeric limit is a usage error, not a silently empty list', async () => {
-  await assert.rejects(() => main(['-n', 'abc']), /positive integer/);
+  await assert.rejects(() => main(['-n', 'abc'], []), /positive integer/);
 });
 
 test('an unknown harness is a usage error', async () => {
-  await assert.rejects(() => main(['--harness', 'nope']), /unknown harness/);
+  await assert.rejects(() => main(['--harness', 'nope'], []), /unknown harness/);
 });

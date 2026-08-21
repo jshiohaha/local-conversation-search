@@ -64,9 +64,6 @@ export const pad = (s: string, width: number): string => {
   return t + ' '.repeat(Math.max(0, width - displayWidth(t)));
 };
 
-export const padLeft = (s: string, width: number): string =>
-  ' '.repeat(Math.max(0, width - displayWidth(s))) + s;
-
 /**
  * Shortest unique prefix per id, git-style, computed over the merged result set.
  *
@@ -76,23 +73,27 @@ export const padLeft = (s: string, width: number): string =>
  * at 4 chars. This gives each harness the length it actually needs.
  */
 export const abbreviate = (ids: readonly string[], floor = 4): Map<string, string> => {
-  const flat = ids.map((id) => id.replace(/-/g, ''));
+  // Sort once: an id can only share a prefix with its neighbours in sorted
+  // order, so each needs comparing against two others rather than all n. The
+  // previous pairwise loop ran ~3M string allocations per listing at 1,200
+  // sessions, on every invocation.
+  const flat = ids.map((id) => [id, id.replace(/-/g, '')] as const);
+  const sorted = [...flat].sort((a, b) => (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
+
+  const common = (a: string, b: string): number => {
+    let i = 0;
+    while (i < a.length && i < b.length && a[i] === b[i]) i++;
+    return i;
+  };
+
   const out = new Map<string, string>();
-  for (let i = 0; i < ids.length; i++) {
-    const me = flat[i] as string;
-    let len = floor;
-    while (len < me.length) {
-      let clash = false;
-      for (let j = 0; j < flat.length; j++) {
-        if (j !== i && (flat[j] as string).startsWith(me.slice(0, len))) {
-          clash = true;
-          break;
-        }
-      }
-      if (!clash) break;
-      len++;
-    }
-    out.set(ids[i] as string, me.slice(0, len));
+  for (let i = 0; i < sorted.length; i++) {
+    const [id, me] = sorted[i] as readonly [string, string];
+    const prev = i > 0 ? (sorted[i - 1] as readonly [string, string])[1] : '';
+    const next = i + 1 < sorted.length ? (sorted[i + 1] as readonly [string, string])[1] : '';
+    // One char past the longest shared prefix with either neighbour.
+    const need = Math.max(common(me, prev), common(me, next)) + 1;
+    out.set(id, me.slice(0, Math.min(Math.max(floor, need), me.length)));
   }
   return out;
 };

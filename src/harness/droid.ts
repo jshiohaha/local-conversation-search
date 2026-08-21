@@ -1,10 +1,11 @@
-import { readdir, stat } from 'node:fs/promises';
-import { basename, join } from 'node:path';
-import { head, scanLines, tryParse } from '../jsonl.ts';
+import { stat } from 'node:fs/promises';
+import { basename } from 'node:path';
+import { head, lastLineContaining, tryParse } from '../jsonl.ts';
 import { CONCURRENCY, pmap } from '../pmap.ts';
 import { isValidId } from '../text.ts';
 import { resolveBinary } from './binary.ts';
-import { existsDir, existsDirSync } from './fs.ts';
+import { existsDir, existsDirSync, listJsonlDepth1 } from './fs.ts';
+import { perFile, perFileVoid } from './guard.ts';
 import type { Harness, Problem, ScanResult, Session, SpawnSpec } from '../types.ts';
 
 /**
@@ -28,29 +29,10 @@ export const droidHarness = (root: string, binOverride?: string): Harness => ({
     const problems: Problem[] = [];
     if (!(await existsDir(root))) return { sessions, problems };
 
-    const files: string[] = [];
-    const dirs = await readdir(root, { withFileTypes: true }).catch(() => []);
-    for (const d of dirs) {
-      if (!d.isDirectory()) continue;
-      const dir = join(root, d.name);
-      const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
-      for (const e of entries) {
-        // Ignore the sibling <uuid>.settings.json files.
-        if (!e.name.endsWith('.jsonl')) continue;
-        if (e.isSymbolicLink()) {
-          problems.push({
-            harness: 'droid',
-            file: join(dir, e.name),
-            kind: 'symlink',
-            detail: 'skipped',
-          });
-          continue;
-        }
-        if (e.isFile()) files.push(join(dir, e.name));
-      }
-    }
+    const files = await listJsonlDepth1(root, 'droid', problems);
 
-    const rows = await pmap(files, CONCURRENCY, async (file) => {
+    const rows = await pmap(files, CONCURRENCY, (file) =>
+      perFile('droid', file, problems, async () => {
       const fileId = basename(file, '.jsonl');
       if (!isValidId(fileId)) {
         problems.push({ harness: 'droid', file, kind: 'bad-id', detail: fileId });
@@ -102,28 +84,31 @@ export const droidHarness = (root: string, binOverride?: string): Harness => ({
         cwd,
         cwdExists: false,
         title: useSession ? sessionTitle : rawTitle || null,
-        titleSource: useSession ? 'session-title' : rawTitle ? 'first-user-message' : null,
+        // Both come from the session_start record, not from a message: `title`
+        // is a stored, pre-truncated summary, so labelling it as the first user
+        // message would be a false provenance claim.
+        titleSource: useSession ? 'session-title' : rawTitle ? 'session-title' : null,
         branch: null,
         updatedAt: st.mtimeMs,
-        messageCount: 1,
+        hasUserMessage: false, // resolved during hydration
         file,
-        producerVersion: typeof rec.version === 'number' ? String(rec.version) : null,
       };
       return session;
-    });
+      }),
+    );
 
-    for (const r of rows) if (r) sessions.push(r);
-    return { sessions, problems };
+    return { sessions: rows.filter((r): r is Session => r !== null), problems };
   },
 
-  async hydrate(sessions: Session[]): Promise<void> {
+  async hydrate(sessions: Session[], problems: Problem[]): Promise<void> {
     // Line 1 already gave us the title; only confirm the session isn't empty.
-    await pmap(sessions, CONCURRENCY, async (s) => {
-      const got = await scanLines<boolean>(s.file, (line) =>
-        line.includes('"type":"message"') ? true : undefined,
-      );
-      s.messageCount = got ? 1 : 0;
-    });
+    // A byte-space search beats scanLines here: it answers the same yes/no
+    // question without decoding up to 4MB of UTF-8 per file.
+    await pmap(sessions, CONCURRENCY, (s) =>
+      perFileVoid('droid', s.file, problems, async () => {
+        s.hasUserMessage = (await lastLineContaining(s.file, '"type":"message"')) !== null;
+      }),
+    );
   },
 
   spawnSpec: ({ id, cwd }): SpawnSpec => ({

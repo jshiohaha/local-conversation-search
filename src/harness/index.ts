@@ -54,18 +54,27 @@ export const scanAll = async (harnesses: readonly Harness[]): Promise<ScanResult
   // mtime ties are routine — 50 codex sessions can share a second — so the
   // secondary key is what makes output deterministic and testable.
   sessions.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
+  // Problems are pushed from concurrent workers, so their order is I/O-timing
+  // dependent. Sort so `doctor --json` is reproducible.
+  problems.sort((a, b) => a.harness.localeCompare(b.harness) || a.file.localeCompare(b.file));
   return { sessions, problems };
 };
 
-/** Hydrate only the rows about to be displayed. Grouped so each harness batches. */
-export const hydrate = async (
+/**
+ * Hydrate the given rows. Grouped so each harness batches its own.
+ *
+ * Failures land in `problems` rather than vanishing: a hydrate that throws used
+ * to blank every title from that harness with nothing reported anywhere.
+ */
+export const hydrateAll = async (
   harnesses: readonly Harness[],
-  sessions: readonly Session[],
+  sessions: Session[],
+  problems: Problem[],
 ): Promise<void> => {
   await Promise.allSettled(
     harnesses.map((h) => {
       const mine = sessions.filter((s) => s.harness === h.name);
-      return mine.length ? h.hydrate(mine) : Promise.resolve();
+      return mine.length ? h.hydrate(mine, problems) : Promise.resolve();
     }),
   );
 };
@@ -75,8 +84,8 @@ export const hydrate = async (
  * worktrees and merged branches. Marked rather than hidden: the title is still
  * the answer to "where did I fix this?"
  */
-export const markCwdExists = async (sessions: readonly Session[]): Promise<void> => {
-  await Promise.allSettled(
+export const markCwdExists = async (sessions: Session[]): Promise<void> => {
+  await Promise.all(
     sessions.map(async (s) => {
       if (!s.cwd) return;
       try {
