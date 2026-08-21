@@ -3,6 +3,7 @@ import { allHarnesses, HARNESS_NAMES } from './harness/index.ts';
 import { runList } from './commands/list.ts';
 import { runResume } from './commands/resume.ts';
 import { runDoctor } from './commands/doctor.ts';
+import { defaultArchiveDir, runSync } from './commands/sync.ts';
 import { EXIT } from './exit.ts';
 import { err, out } from './io.ts';
 import type { Harness, HarnessName } from './types.ts';
@@ -13,6 +14,7 @@ usage:
   convo [query] [--harness N] [-n 30] [--include-empty] [--json]
   convo resume <id-prefix> [--yes] [--json]
   convo doctor [--json]
+  convo sync   [--dir P] [--no-tools] [--force] [--commit] [--json]
 
   query substring-matches title, working directory, and branch — so
   \`convo timelock\` finds the conversation regardless of which harness ran it
@@ -25,12 +27,18 @@ options:
   --json             machine-readable envelope on stdout
   --yes              allow resuming into an unusual working directory
 
+sync options:
+  --dir <path>       archive directory (default ~/conversations, $CONVO_ARCHIVE)
+  --no-tools         export prose only, omitting tool calls and their output
+  --force            re-export everything, not just what changed
+  --commit           git-commit the archive afterwards
+
 exit codes:
   0 ok · 2 usage · 3 no matches · 4 ambiguous prefix · 5 harness unavailable
 `;
 
 /** Only these are commands; anything else is the start of a list query. */
-const COMMANDS = new Set(['list', 'resume', 'doctor', 'help']);
+const COMMANDS = new Set(['list', 'resume', 'doctor', 'sync', 'help']);
 
 const OPTIONS = {
   harness: { type: 'string', multiple: true },
@@ -38,6 +46,10 @@ const OPTIONS = {
   'include-empty': { type: 'boolean' },
   json: { type: 'boolean' },
   yes: { type: 'boolean' },
+  dir: { type: 'string' },
+  'no-tools': { type: 'boolean' },
+  force: { type: 'boolean' },
+  commit: { type: 'boolean' },
   help: { type: 'boolean', short: 'h' },
 } as const;
 
@@ -121,6 +133,15 @@ export const main = async (
 
     case 'doctor':
       return await runDoctor(harnesses, json);
+
+    case 'sync':
+      return await runSync(harnesses, {
+        dir: (values.dir as string | undefined) ?? defaultArchiveDir(),
+        tools: !values['no-tools'],
+        force: Boolean(values.force),
+        commit: Boolean(values.commit),
+        json,
+      });
 
     default:
       err(`convo: unknown command "${command}"\n`);

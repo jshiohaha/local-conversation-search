@@ -62,12 +62,65 @@ convo resume cf86
 Ids are shortest-unique-prefix, git-style, so you only type what's needed. Pass any longer
 prefix if you prefer.
 
+## Archive everything
+
+`convo sync` exports every conversation to a central directory as markdown — one file per
+session, laid out `<harness>/<project>/<date>-<title>-<id>.md`, so the whole history is
+browsable and greppable in one place.
+
+```sh
+convo sync                    # ~/conversations, or $CONVO_ARCHIVE
+convo sync --no-tools         # prose only, no tool calls
+convo sync --commit           # git-commit the archive afterwards
+```
+
+It is **incremental**: a session whose store file hasn't changed since its last export is
+skipped, so re-running is cheap and idempotent. A full first run of a 1,198-conversation
+store takes about a minute; subsequent runs are near-instant.
+
+Each file opens with front matter and a ready-to-paste resume line:
+
+```markdown
+---
+harness: claude
+id: 9c207abc-10a2-4d34-bff2-8911717c033b
+cwd: "/Users/you/projects/solana/orca/loopscale-program-library"
+branch: "main"
+updated: 2026-08-13T19:51:21.277Z
+turns: 34
+resume: "convo resume 9c20"
+---
+
+# Fix timelock account decoding byte mismatch
+```
+
+Tool calls and their output are included by default, in collapsed `<details>` blocks, with
+each payload capped so one enormous result can't dominate a file.
+
+### ⚠ Size and secrets
+
+Including tool output changes both numbers substantially:
+
+| | Size | Files with secret-shaped strings |
+| --- | ---: | ---: |
+| `convo sync` (with tools) | **108 MB** | **168 of 1,156** |
+| `convo sync --no-tools` | 25 MB | 26 of 1,156 |
+
+Secrets live overwhelmingly in what the *agent read* — file contents, environment dumps,
+command output — not in what you and the model said. `sync` **warns and does not redact**:
+it lists every exported file that matched, so you can act before committing.
+
+The archive is initialised as a git repo with **no remote and a `pre-push` hook that refuses
+to push**, because secrets are hard to remove from git history once published. If you mean
+to publish it, delete `.git/hooks/pre-push`.
+
 ### Options
 
 ```
 convo [query] [--harness N] [-n 30] [--include-empty] [--json]
 convo resume <id-prefix> [--yes] [--json]
 convo doctor [--json]
+convo sync   [--dir P] [--no-tools] [--force] [--commit] [--json]
 ```
 
 | Flag | Meaning |
@@ -77,6 +130,10 @@ convo doctor [--json]
 | `--include-empty` | Include sessions with no user message. |
 | `--json` | Machine-readable envelope on stdout. |
 | `--yes` | Allow resuming into an unusual working directory. |
+| `--dir <path>` | Archive directory for `sync`. Default `~/conversations`. |
+| `--no-tools` | Export prose only, omitting tool calls and output. |
+| `--force` | Re-export everything, not just what changed. |
+| `--commit` | Git-commit the archive after syncing. |
 
 `⚠` marks a session whose working directory no longer exists — a deleted worktree or a
 merged branch. Roughly 30% of a mature store looks like this. Those rows are still listed,
@@ -133,6 +190,7 @@ little as possible.
 | `CLAUDE_CONFIG_DIR` | Override the Claude Code store root. |
 | `CODEX_HOME` | Override the Codex store root. |
 | `CONVO_CLAUDE_BIN` etc. | Pin a harness binary to an absolute path. |
+| `CONVO_ARCHIVE` | Where `convo sync` writes. Default `~/conversations`. |
 
 ## Safety
 
@@ -171,9 +229,9 @@ harness whose root vanishes mid-scan.
 
 ## Not supported yet
 
-- **Full-text search** across message bodies. Planned; needs a redaction pass first, since
-  a meaningful share of real sessions contain secret-shaped strings.
-- **`convo show`** to render a transcript. Same reason.
+- **Full-text search** across message bodies — though `convo sync` plus `grep -r
+  ~/conversations` covers most of it today.
+- **Redaction.** `sync` warns about secret-shaped strings; it does not rewrite them.
 - **OpenCode** (SQLite store) and **Amp** (server-side threads).
 - **Cursor / Windsurf / Antigravity** — those resume through a GUI, not a directory, so they
   don't fit the problem this solves.
