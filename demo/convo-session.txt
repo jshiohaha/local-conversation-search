@@ -1,0 +1,51 @@
+❯ # Everything, newest first — three harnesses, one list.
+❯ convo -n 8
+HARNESS  ID     WHEN   PROJECT                             TITLE
+claude   2841   6s     projects                            /compound-engineering:lfg right now,…
+claude   80dc   4m     solana/orca/whirlpools              Resolve Prettier linting errors in 1…
+claude   1bb0   4m     solana/orca/multisig-monitor        Multisig monitoring setup and tracki…
+claude   8dd3   4m     solana/orca/swap-to-target-logic    ⚠ Fix const try_from in Rust code
+claude   0f51c  4m     solana/orca/swap-to-target-logic    ⚠ Locate tick-boundary bug handling in…
+claude   0326   4m     solana/orca/loopscale-program-lib…  Vaults in programs subdirectory
+claude   b560   4m     solana/orca/coralreef               Vercel MCP debug connection
+claude   235e   4m     solana/orca/coralreef               Autoswap aggregator deposit CU margin
+
+⚠ = working directory no longer exists
+
+❯ # Substring-match a project, filtered to one harness.
+❯ convo kelpfarm --harness codex -n 5
+HARNESS  ID        WHEN   PROJECT                             TITLE
+codex    01a0      4d     solana/orca/kelpfarm                Compare tip update patterns
+codex    019ff2a   10d    solana/orca/kelpfarm                Add generated client validation
+codex    019fec75  11d    solana/orca/kelpfarm                Inspect Novu notification observa…
+codex    019faa9b  24d    solana/orca/kelpfarm                Fix Timescale hypertable test err…
+codex    019faaa   24d    solana/orca/kelpfarm                The following is the Codex agent …
+
+❯ # Or match something you remember saying.
+❯ convo timelock -n 3
+HARNESS  ID    WHEN   PROJECT                             TITLE
+claude   9c20  8d     solana/orca/loopscale-program-lib…  ⚠ Fix timelock account decoding byte mi…
+
+⚠ = working directory no longer exists
+
+❯ # Where the stores are, and which binaries resolved.
+❯ convo doctor
+claude
+  store     /Users/jacobshiohira/.claude/projects
+  binary    /Users/jacobshiohira/.local/bin/claude
+  sessions  176
+codex
+  store     /Users/jacobshiohira/.codex/sessions
+  binary    /opt/homebrew/bin/codex
+  sessions  980
+droid
+  store     /Users/jacobshiohira/.factory/sessions
+  binary    /Users/jacobshiohira/.local/bin/droid
+  sessions  42
+
+❯ # Resume refuses cleanly when the directory is gone.
+❯ convo resume 0f51c
+convo: working directory no longer exists
+  /Users/jacobshiohira/projects/solana/orca/swap-to-target-logic
+
+❯ 
