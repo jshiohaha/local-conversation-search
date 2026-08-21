@@ -1,0 +1,20 @@
+{
+  "name": "convo",
+  "version": "0.1.0",
+  "description": "One command to list and resume AI coding-harness conversations across every directory.",
+  "license": "MIT",
+  "type": "module",
+  "bin": { "convo": "./bin/convo.mjs" },
+  "exports": { ".": "./src/index.ts" },
+  "engines": { "node": ">=22.18" },
+  "files": ["bin", "src", "README.md"],
+  "scripts": {
+    "test": "node --test --disable-warning=ExperimentalWarning test/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "convo": "node bin/convo.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "typescript": "^5.7.2"
+  }
+}
