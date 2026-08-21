@@ -20,8 +20,21 @@ $ convo resume cf86
   in /Users/you/projects/solana/orca/kelpfarm
 ```
 
+And `convo sync` exports the whole history to one directory as markdown, so it's greppable
+without any tool at all:
+
+```
+$ convo sync
+1142 exported, 0 unchanged — 108.0 MB into /Users/you/conversations
+
+$ rg "sqrt_price" ~/conversations
+```
+
 Supports **Claude Code**, **Codex**, and **Droid** (Factory). Zero runtime dependencies, no
 build step, nothing to compile.
+
+There's a recorded terminal session in [`demo/`](demo/) — `demo/convo.cast` to play, or
+`demo/convo-session.txt` to just read.
 
 ## Requirements
 
@@ -75,8 +88,9 @@ convo sync --commit           # git-commit the archive afterwards
 ```
 
 It is **incremental**: a session whose store file hasn't changed since its last export is
-skipped, so re-running is cheap and idempotent. A full first run of a 1,198-conversation
-store takes about a minute; subsequent runs are near-instant.
+skipped, so re-running is cheap and idempotent. A full first run over 1,198 sessions takes
+about a minute; subsequent runs are near-instant. Sessions with nothing in them — 56 here,
+mostly abandoned Codex starts — are not exported at all, so 1,142 files come out.
 
 Re-syncing picks up both *new* conversations and ones that **changed** — a session you
 continued yesterday is re-exported, not skipped. And because a conversation's filename
@@ -109,8 +123,8 @@ Including tool output changes both numbers substantially:
 
 | | Size | Files with secret-shaped strings |
 | --- | ---: | ---: |
-| `convo sync` (with tools) | **108 MB** | **168 of 1,156** |
-| `convo sync --no-tools` | 25 MB | 26 of 1,156 |
+| `convo sync` (with tools) | **108 MB** | **168 of 1,142** |
+| `convo sync --no-tools` | 24 MB | 26 of 1,142 |
 
 Secrets live overwhelmingly in what the *agent read* — file contents, environment dumps,
 command output — not in what you and the model said. `sync` **warns and does not redact**:
@@ -185,9 +199,28 @@ fast. Over a 1,198-session, 645 MB store a bare listing reads **25 MB** and fini
 **120 ms**. A corpus-wide query costs more (~0.9 s), because matching on titles and branches
 means hydrating everything — a slow correct answer beats a fast wrong one.
 
+A query is the exception: matching on titles and branches means resolving them for every
+session, so `convo <query>` hydrates the whole corpus rather than a slab. That is the slow
+path by choice — searching only recent sessions made results depend on `-n`, which is a
+wrong answer rather than a slow one.
+
 The scan is CPU-bound, not I/O-bound: reading every byte of that store costs ~5 ms, while
 decoding those bytes into JS strings costs ~240 ms. Everything here is built to decode as
 little as possible.
+
+### How `sync` decides what to write
+
+`sync` reads full transcripts, so it skips as much as it can:
+
+- A session whose store file hasn't changed since its export was written is skipped entirely.
+- Everything else — new conversations *and* ones you continued — is re-rendered.
+- Each export is identified by the **session id in its front matter**, never by its filename.
+
+That last point is what keeps the archive clean. A filename encodes the title and the date,
+and both move: the harness refines an `ai-title`, or you resume a conversation on a later
+day. Matching on filenames leaves an orphan behind every time. Matching on the id means one
+conversation is always exactly one file, and a future change to the naming scheme migrates
+itself.
 
 ### Environment
 
@@ -229,9 +262,22 @@ npm run typecheck
 ```
 
 Tests point the store roots at a temporary fixture tree, so they never touch your real
-sessions. The adversarial fixtures cover truncated final lines (a live harness appending
-while you read), giant single lines, non-UTF8 bytes, symlinks, subagent transcripts, and a
-harness whose root vanishes mid-scan.
+sessions. Store roots, harnesses, binaries, and `sync`'s output sink are all injectable,
+which is what keeps the command layer testable without reaching for globals.
+
+The adversarial fixtures cover the things that actually broke during review:
+
+| Fixture | What it guards |
+| --- | --- |
+| Truncated final line | A live harness appending while you read |
+| Multi-byte char across a 64 KB boundary | Silent UTF-8 corruption inside valid JSON |
+| `ai-title` >64 KB from EOF | A title reported absent along with its fallback |
+| 200 KB single line | The bounded tail read failing to find any line boundary |
+| Unreadable file among good ones | One bad file zeroing out a whole harness |
+| Harness root vanishing mid-scan | One dead adapter taking the others with it |
+| Retitled / re-dated / legacy-named export | One conversation occupying two files |
+| Non-UTF8 bytes, symlinks, subagent transcripts | Files that are not sessions |
+| Content full of backticks | Breaking out of a markdown code fence |
 
 ## Not supported yet
 
