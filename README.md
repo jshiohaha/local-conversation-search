@@ -133,7 +133,6 @@ little as possible.
 | `CLAUDE_CONFIG_DIR` | Override the Claude Code store root. |
 | `CODEX_HOME` | Override the Codex store root. |
 | `CONVO_CLAUDE_BIN` etc. | Pin a harness binary to an absolute path. |
-| `NO_COLOR` | Respected. |
 
 ## Safety
 
@@ -150,8 +149,9 @@ parsed field as untrusted:
 - **Control characters, ANSI escapes, and bidi overrides are stripped** from anything
   printed. About a quarter of real session files contain raw `ESC` bytes; `\r` alone lets one
   row overwrite and hide another.
-- **`--print` output is single-quoted** and wrapped in `(cd -- … && exec …)`, so a failed
-  `cd` cannot fall through to launching in the wrong directory.
+- **The printed shell form is single-quoted** and wrapped in `(cd -- … && exec …)`, so a
+  failed `cd` cannot fall through to launching in the wrong directory. Four real working
+  directories on this machine contain spaces.
 
 `convo list` and `convo doctor` never write to a harness store — there is a test that hashes
 a fixture store before and after to keep it that way. `convo resume` is not read-only: it
