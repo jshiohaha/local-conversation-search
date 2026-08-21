@@ -14,12 +14,25 @@ import { open } from 'node:fs/promises';
 /** One pathological file must not be able to stall or OOM the whole scan. */
 export const MAX_FILE_BYTES = 1024 * 1024;
 
+/**
+ * Bytes read, so the byte budget can be asserted in a test. Bytes are the
+ * leading indicator for this tool's cost — wall clock is the lagging one, and
+ * a byte count does not drift with hardware.
+ */
+export const counter = { bytes: 0, opens: 0 };
+export const resetCounter = (): void => {
+  counter.bytes = 0;
+  counter.opens = 0;
+};
+
 /** Read the first `n` bytes. Returns fewer if the file is shorter. */
 export const head = async (file: string, n: number): Promise<Buffer> => {
   const fh = await open(file, 'r');
+  counter.opens++;
   try {
     const buf = Buffer.allocUnsafe(n);
     const { bytesRead } = await fh.read(buf, 0, n, 0);
+    counter.bytes += bytesRead;
     return buf.subarray(0, bytesRead);
   } finally {
     await fh.close();
@@ -37,12 +50,14 @@ export type Tail = { buf: Buffer; fromStart: boolean };
  */
 export const tail = async (file: string, n: number): Promise<Tail> => {
   const fh = await open(file, 'r');
+  counter.opens++;
   try {
     const { size } = await fh.stat();
     const start = Math.max(0, size - n);
     const len = size - start;
     const buf = Buffer.allocUnsafe(len);
     const { bytesRead } = await fh.read(buf, 0, len, start);
+    counter.bytes += bytesRead;
     const win = buf.subarray(0, bytesRead);
     if (start === 0) return { buf: win, fromStart: true };
     // Drop the partial first line, or JSON.parse fails and the catch swallows it.
@@ -95,6 +110,7 @@ export const scanLines = async <T>(
   maxBytes = MAX_FILE_BYTES,
 ): Promise<T | undefined> => {
   const fh = await open(file, 'r');
+  counter.opens++;
   try {
     const chunk = Buffer.allocUnsafe(64 * 1024);
     let carry = '';
@@ -102,6 +118,7 @@ export const scanLines = async <T>(
     while (pos < maxBytes) {
       const { bytesRead } = await fh.read(chunk, 0, chunk.length, pos);
       if (bytesRead === 0) break;
+      counter.bytes += bytesRead;
       pos += bytesRead;
       const text = carry + chunk.toString('utf8', 0, bytesRead);
       const lines = text.split('\n');

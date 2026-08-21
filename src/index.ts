@@ -5,6 +5,7 @@
 export { allHarnesses, scanAll, hydrate, markCwdExists } from './harness/index.ts';
 export { defaultRoots } from './roots.ts';
 export { EXIT } from './exit.ts';
+export { counter as readCounter, resetCounter } from './jsonl.ts';
 export type {
   Harness,
   HarnessName,

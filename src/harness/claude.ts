@@ -42,7 +42,15 @@ export const claudeHarness = (root: string, binOverride?: string): Harness => ({
       }
       // cwd sits on the first record that carries one, near the top of the file.
       const meta = await firstCwd(file);
+      if (!meta.parsedAnything) {
+        // Whitespace, binary junk, or a wholly different format. Not a session
+        // whose cwd we failed to find — a file that is not a session at all.
+        problems.push({ harness: 'claude', file, kind: 'unparseable', detail: 'no usable records' });
+        return null;
+      }
       if (!meta.cwd) {
+        // Listed and marked, not dropped: the title is still the answer to
+        // "where did I fix this?", even when resume cannot act on it.
         problems.push({ harness: 'claude', file, kind: 'no-cwd', detail: 'no cwd in file' });
       }
       const session: Session = {
@@ -134,21 +142,30 @@ const listSessionFiles = async (root: string, problems: Problem[]): Promise<stri
   return out;
 };
 
-type Meta = { cwd: string | null; branch: string | null; sawUserMessage: boolean };
+type Meta = {
+  cwd: string | null;
+  branch: string | null;
+  sawUserMessage: boolean;
+  /** False means the file yielded no usable record at all — junk, not a session. */
+  parsedAnything: boolean;
+};
 
 /** Structural pass: read only far enough to find cwd. */
 const firstCwd = async (file: string): Promise<Meta> => {
+  let parsedAnything = false;
   const got = await scanLines<Meta>(file, (line) => {
-    if (!line.includes('"cwd"')) return undefined;
     const rec = tryParse(line);
-    if (!rec || typeof rec.cwd !== 'string') return undefined;
+    if (!rec) return undefined;
+    parsedAnything = true;
+    if (typeof rec.cwd !== 'string') return undefined;
     return {
       cwd: rec.cwd,
       branch: typeof rec.gitBranch === 'string' && rec.gitBranch ? rec.gitBranch : null,
       sawUserMessage: true,
+      parsedAnything: true,
     };
   }, 512 * 1024);
-  return got ?? { cwd: null, branch: null, sawUserMessage: false };
+  return got ?? { cwd: null, branch: null, sawUserMessage: false, parsedAnything };
 };
 
 const firstUserText = async (file: string): Promise<string | null> => {
